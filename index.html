@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Objects of Craft, by Vercel</title>
+    <meta name="description" content="Official Vercel apparel." />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="preload" href="./nedo-cloth-f16.nedw" as="fetch" crossorigin />
+    <link rel="modulepreload" href="./app.js" />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <canvas id="cloth-canvas" class="cloth-canvas" aria-label="Vercel apparel showcase"></canvas>
+
+    <header class="topbar">
+      <button type="button" id="brand-reset" class="brand-mark" aria-label="Vercel">
+        <svg width="18" height="16" viewBox="0 0 76 65.82" fill="currentColor" aria-hidden="true">
+          <path d="M38 0L76 65.82H0L38 0Z" />
+        </svg>
+      </button>
+    </header>
+
+    <main class="store-shell">
+      <section id="product-grid" class="product-grid" aria-label="Products">
+        <article class="product-slot"><div class="slot-placeholder" aria-hidden="true"></div></article>
+        <article class="product-slot"><div class="slot-placeholder" aria-hidden="true"></div></article>
+        <article class="product-slot"><div class="slot-placeholder" aria-hidden="true"></div></article>
+        <article class="product-slot"><div class="slot-placeholder" aria-hidden="true"></div></article>
+        <article class="product-slot"><div class="slot-placeholder" aria-hidden="true"></div></article>
+        <article class="product-slot"><div class="slot-placeholder" aria-hidden="true"></div></article>
+      </section>
+      <footer class="store-footer">
+        Cloth simulation powered by
+        <a href="https://zhoujingyu.com/nedo/" target="_blank" rel="noopener noreferrer">NeDO</a>
+        (NVIDIA &amp; Dalian University of Technology) &middot;
+        <a href="https://github.com/rauchg/vercel-nedo" target="_blank" rel="noopener noreferrer"
+          >Source</a
+        >
+      </footer>
+    </main>
+
+    <div id="fallback-overlay" class="fallback-overlay hidden" role="alert">
+      <div class="fallback-box">
+        <svg width="18" height="16" viewBox="0 0 76 65.82" fill="currentColor" aria-hidden="true">
+          <path d="M38 0L76 65.82H0L38 0Z" />
+        </svg>
+        <h1>WebGPU Required</h1>
+        <p id="fallback-message">
+          Open this page in a browser with WebGPU enabled (Chrome, Edge, or Safari 26+).
+        </p>
+      </div>
+    </div>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>
