@@ -351,6 +351,11 @@ body.is-ready .product-caption:focus-visible {
   .store-footer {
     margin-top: 22px;
     font-size: 10.5px;
+    line-height: 1.6;
     padding: 0 8px;
+  }
+
+  .store-footer span {
+    display: block;
   }
 }

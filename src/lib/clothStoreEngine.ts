@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { WebGPURenderer } from 'three/webgpu';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
   createWorld,
   type BodyReadbackStream,
@@ -16,7 +17,7 @@ import {
   type ThreeSyncGroup,
 } from 'nedo-web-sim/three';
 import { STORE_PRODUCTS, type StoreProduct } from './products';
-import { buildSewnGarmentMesh } from './garmentBuilder';
+import { buildSewnGarmentMesh, type SewnGarmentMesh } from './garmentBuilder';
 import { createGarmentTextures } from './textileTextures';
 import { createDarkStudioEnvironment } from './studioEnvironment';
 import { installSafariWebGpuPatch, isAppleWebKit, isIosDevice } from './safariWebGpuPatch';
@@ -26,6 +27,7 @@ interface GarmentInstance {
   readonly slotEl: HTMLElement;
   readonly body: ClothBody;
   readonly mesh: THREE.Mesh;
+  readonly hanger: THREE.Mesh;
   readonly binding: ThreeBinding;
   readonly readback: BodyReadbackStream;
   readonly pinnedVertices: Uint32Array;
@@ -35,7 +37,7 @@ interface GarmentInstance {
   readonly restSimPositions: Float32Array;
   readonly liveSimPositions: Float32Array;
   readonly forceBuffer: Float32Array;
-  readonly approxVertexMass: number;
+  readonly vertexMass: Float32Array;
   readonly restCenter: [number, number];
   readonly halfWidth: number;
   readonly halfHeight: number;
@@ -69,6 +71,37 @@ const STAGE_WORLD_W = 0.94;
 const STAGE_WORLD_H = 0.94;
 const CAMERA_FOV_DEG = 27;
 const EARTH_GRAVITY_Y = -9.81;
+const AIR_DRAG_RATE = 1.25; // s^-1, in addition to each fabric's internal damping
+
+// Match NeDO's area weighting without building the solver's full topology twice.
+function computeVertexMass(mesh: SewnGarmentMesh, density: number): Float32Array {
+  const { simPositions, simTriangles } = mesh;
+  const mass = new Float32Array(mesh.simVertexCount);
+  const face = new THREE.Triangle();
+  for (let i = 0; i < simTriangles.length; i += 3) {
+    const a = simTriangles[i];
+    const b = simTriangles[i + 1];
+    const c = simTriangles[i + 2];
+    face.a.fromArray(simPositions, 3 * a);
+    face.b.fromArray(simPositions, 3 * b);
+    face.c.fromArray(simPositions, 3 * c);
+    const share = face.getArea() * density / 3;
+    mass[a] += share;
+    mass[b] += share;
+    mass[c] += share;
+  }
+  return mass;
+}
+
+function createHangerGeometry(bar: SewnGarmentMesh['hangerBar']): THREE.BufferGeometry {
+  const arms = new THREE.CatmullRomCurve3(bar.map((point) => new THREE.Vector3(...point)));
+  const crown = arms.getPoint(0.5);
+  const stem = new THREE.LineCurve3(crown, new THREE.Vector3(0, crown.y + 0.018, 0));
+  return mergeGeometries([
+    new THREE.TubeGeometry(arms, 28, 0.0021, 8),
+    new THREE.TubeGeometry(stem, 1, 0.0018, 8),
+  ]);
+}
 
 export class VercelClothStoreEngine {
   private readonly canvas: HTMLCanvasElement;
@@ -90,6 +123,10 @@ export class VercelClothStoreEngine {
   private gridResizeObserver: ResizeObserver | null = null;
 
   private readonly garments: GarmentInstance[] = [];
+  private readonly hangerMaterial = new THREE.MeshLambertMaterial({
+    color: 0x343434,
+    depthWrite: false,
+  });
   private worldPerPx = 0.0022;
   private docWidth = 1440;
   private docHeight = 900;
@@ -261,20 +298,20 @@ export class VercelClothStoreEngine {
         dat: true,
         datGamma: 0.85,
         selfContact: true,
-        refreshMode: 'substep',
+        refreshMode: 'dat-exact',
         queryRadius: 0.018,
         clothContactRadius: 0.0035,
         clothContactStiffness: 900,
         bodyContactRadius: 0.0035,
         bodyContactStiffness: 1100,
-        filterRings: 2,
-        // Keep well below our 14-16 mm front/back seam gap so valid seam self-contacts remain active
-        restExclusionRadius: 0.006,
+        // Exclude only shared vertices. Nearby faces still collide in a tight fold.
+        filterRings: 1,
+        restExclusionRadius: 0,
       },
       sleeping: {
         enabled: true,
-        speedThreshold: 0.012,
-        quietTime: 0.55,
+        speedThreshold: 0.04,
+        quietTime: 0.4,
       },
     });
     if (this.isDisposed) {
@@ -339,7 +376,10 @@ export class VercelClothStoreEngine {
         positions: sewn.simPositions,
         triangles: sewn.simTriangles,
         pinnedVertices: sewn.pinnedVertices,
-        material: product.material,
+        material: {
+          ...product.material,
+          dampingRate: AIR_DRAG_RATE + (product.material.dampingRate ?? 0),
+        },
         solverGroup: index,
         selfContact: true,
         collisionGroup: colBit,
@@ -381,7 +421,11 @@ export class VercelClothStoreEngine {
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       mesh.frustumCulled = false;
-      this.scene.add(mesh);
+      const hanger = new THREE.Mesh(createHangerGeometry(sewn.hangerBar), this.hangerMaterial);
+      hanger.position.set(centerX, centerY, 0);
+      // Draw the wire first without writing depth so even a fold behind it covers it.
+      hanger.renderOrder = -1;
+      this.scene.add(hanger, mesh);
 
       const binding = createThreeBinding({
         renderer,
@@ -407,15 +451,12 @@ export class VercelClothStoreEngine {
         restPinPositions[k * 3 + 2] = sewn.simPositions[vi * 3 + 2];
       }
 
-      const approxTwoLayerArea = widthM * heightM * 1.12;
-      const approxVertexMass =
-        (product.material.density * approxTwoLayerArea) / sewn.simVertexCount;
-
       this.garments.push({
         product,
         slotEl,
         body: clothBody,
         mesh,
+        hanger,
         binding,
         readback,
         pinnedVertices: sewn.pinnedVertices,
@@ -425,7 +466,7 @@ export class VercelClothStoreEngine {
         restSimPositions: new Float32Array(sewn.simPositions),
         liveSimPositions: new Float32Array(sewn.simPositions),
         forceBuffer: new Float32Array(sewn.simVertexCount * 3),
-        approxVertexMass,
+        vertexMass: computeVertexMass(sewn, product.material.density),
         restCenter: [centerX, centerY],
         halfWidth: widthM * 0.52,
         halfHeight: heightM * 0.55,
@@ -1045,6 +1086,7 @@ export class VercelClothStoreEngine {
 
       g.restCenter[0] = targetX;
       g.restCenter[1] = targetY;
+      g.hanger.position.set(targetX, targetY, 0);
 
       for (let i = 0; i < g.restSimPositions.length; i += 3) {
         g.restSimPositions[i] += dx;
@@ -1302,6 +1344,10 @@ export class VercelClothStoreEngine {
     const breezeFront = breezeProgress >= 0 ? -2.0 + breezeProgress * 5.2 : 0;
     const hasScrollWave =
       Math.abs(this.scrollWaveY) > 0.015 || Math.abs(this.scrollWaveVel) > 0.08;
+    // Let a flick billow the fabric, but keep at least half its weight pulling down.
+    const lift = -3.5 * this.scrollWaveY - 0.9 * this.scrollWaveVel;
+    const vertWave = THREE.MathUtils.clamp(lift, -8.5, -EARTH_GRAVITY_Y * 0.5);
+    const depthWave = THREE.MathUtils.clamp(1.8 * this.scrollWaveVel + 2 * this.scrollWaveY, -9, 9);
 
     for (let gIdx = 0; gIdx < this.garments.length; gIdx++) {
       const g = this.garments[gIdx];
@@ -1327,10 +1373,11 @@ export class VercelClothStoreEngine {
       const pos = g.liveSimPositions;
       const forces = g.forceBuffer;
       const vCount = g.body.vertexCount;
-      const m = g.approxVertexMass * g.product.hoverResponse;
+      const response = g.product.hoverResponse;
       const topY = g.restCenter[1] + g.halfHeight;
       const invH = 1 / Math.max(0.1, g.halfHeight * 2);
       const swayPhase = (gIdx % 3 - 1) * 0.55 + (gIdx >= 3 ? 0.35 : -0.2);
+      const swayWave = depthWave * 0.45 * (swayPhase + this.scrollSign * 0.35);
       let anyForce = false;
 
       for (let i = 0; i < vCount; i++) {
@@ -1381,20 +1428,16 @@ export class VercelClothStoreEngine {
           }
         }
 
-        // Coherent bounded scroll-bounce wave: smoothly weighted from 0 at pinned shoulders
-        // to 1 at loose hems & sleeves so front and back layers billow together without tunneling.
+        ax *= response;
+        ay *= response;
+        az *= response;
+
+        // Scroll is an acceleration of the whole support, independent of fabric weight.
         if (hasScrollWave) {
           const dropFrac = Math.max(0, Math.min(1, (topY - vy) * invH));
           // Smoothstep ramp keeps shoulder attachment completely stress-free
           const weight = dropFrac * dropFrac * (3 - 2 * dropFrac);
           const relX = Math.max(-1, Math.min(1, (vx - g.restCenter[0]) / Math.max(0.1, g.halfWidth)));
-
-          // Bounded vertical lift/tug (never exceeds +-8.5 m/s^2 so gravity stays downward overall)
-          const vertWave = Math.max(-8.5, Math.min(8.2, -this.scrollWaveY * 9.5 - this.scrollWaveVel * 1.1));
-          // Coherent 3D depth billow across chest & sleeves (moves front and back together)
-          const depthWave = Math.max(-11.0, Math.min(11.0, this.scrollWaveVel * 2.1 + this.scrollWaveY * 7.0));
-          // Organic lateral sway so aggressive bounces swing sleeves & hems dynamically
-          const swayWave = Math.max(-6.0, Math.min(6.0, (this.scrollWaveVel * 0.85 + this.scrollWaveY * 3.2) * (swayPhase + this.scrollSign * 0.35)));
 
           ay += vertWave * weight;
           az += depthWave * (0.65 + 0.35 * Math.cos(relX * Math.PI * 0.85)) * weight;
@@ -1402,6 +1445,7 @@ export class VercelClothStoreEngine {
         }
 
         if (ax !== 0 || ay !== 0 || az !== 0) {
+          const m = g.vertexMass[i];
           forces[i3] = ax * m;
           forces[i3 + 1] = ay * m;
           forces[i3 + 2] = az * m;
@@ -1437,7 +1481,10 @@ export class VercelClothStoreEngine {
     const damping = 7.8;
     const acc = -stiffness * this.scrollWaveY - damping * this.scrollWaveVel;
     this.scrollWaveVel = Math.max(-7.5, Math.min(7.5, this.scrollWaveVel + acc * dt));
-    this.scrollWaveY = Math.max(-1.0, Math.min(1.0, this.scrollWaveY + this.scrollWaveVel * dt));
+    const nextY = this.scrollWaveY + this.scrollWaveVel * dt;
+    this.scrollWaveY = THREE.MathUtils.clamp(nextY, -1, 1);
+    // Momentum events at the end of travel must not keep driving a stationary support.
+    if (this.scrollWaveY !== nextY) this.scrollWaveVel = 0;
 
     if (Math.abs(this.scrollWaveY) < 0.008 && Math.abs(this.scrollWaveVel) < 0.05) {
       this.scrollWaveY = 0;
@@ -1480,7 +1527,7 @@ export class VercelClothStoreEngine {
 
     this.applyPerturbationForces(now);
 
-    // Disable garments only once NeDO reports actual sleep (or off-screen / long quiet cap)
+    // A slow device can still be mid-swing after several wall-clock seconds.
     let enabledCount = 0;
     for (const g of this.garments) {
       const isGrabbed = this.activeGrab?.garment === g;
@@ -1493,7 +1540,7 @@ export class VercelClothStoreEngine {
         !isGrabbed &&
         !g.forcesActive &&
         !this.breezeState.active &&
-        (!g.isVisible || (g.body.isSleeping && quietMs > 600) || quietMs > 5500);
+        (!g.isVisible || (g.body.isSleeping && quietMs > 600));
       if (shouldDisable) {
         g.body.setEnabled(false);
       }
@@ -1575,7 +1622,9 @@ export class VercelClothStoreEngine {
     for (const g of this.garments) {
       g.readback.dispose();
       g.binding.dispose();
+      g.hanger.geometry.dispose();
     }
+    this.hangerMaterial.dispose();
     this.garments.length = 0;
     this.syncGroup?.dispose();
     this.syncGroup = null;

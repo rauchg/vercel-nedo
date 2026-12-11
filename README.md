@@ -1,6 +1,6 @@
 # vercel-nedo
 
-Interactive WebGPU cloth showcase built on [NeDO](https://zhoujingyu.com/nedo/) (Neural Deformable Optimizer, NVIDIA & Dalian University of Technology) and Three.js `WebGPURenderer`.
+Interactive cloth simulation with [NeDO Web Sim](https://github.com/scottstts/NeDO-Web-Sim) and Three.js. It runs [NeDO](https://zhoujingyu.com/nedo/) from NVIDIA and Dalian University of Technology in the browser using WebGPU.
 
 Live: [vercel-nedo.vercel.app](https://vercel-nedo.vercel.app)
 
@@ -8,10 +8,10 @@ Live: [vercel-nedo.vercel.app](https://vercel-nedo.vercel.app)
 
 ## Features
 
-- Six procedural 3D sewn garments hanging under gravity with penetration-free Divide-and-Truncate (DAT) self-contact.
-- Hover to disturb the fabric with a localized wake, drag to pinch and fold, double-click a garment (or click the top mark) to reset.
-- Runs the pretrained 114K-parameter NeDO FP16 checkpoint (`public/nedo-cloth-f16.nedw`) directly on the GPU via WGSL compute shaders with zero CPU readback.
-- Plain static HTML bundled with `esbuild` (~444 KB gzipped JS + 227 KB weights).
+- Six sewn garments hang under gravity. The solver checks for contact as the fabric folds over itself.
+- Hover to stir the fabric, drag to fold it, or double-click a garment to reset it. Click the Vercel mark to reset all six.
+- WGSL compute shaders run the pretrained NeDO model on the GPU. Pointer picking uses asynchronous position snapshots.
+- Plain static HTML bundled with `esbuild` (~435 KB gzipped JS + 227 KB weights).
 
 ## Usage
 
@@ -28,5 +28,5 @@ Open `http://127.0.0.1:4173/`.
 ## Credits & License
 
 - Solver research and pretrained weights: [NeDO](https://github.com/zhojyu/nedo) (Jingyu Zhou, Chenyang Zhou, Junjie Cao, Miles Macklin, Anka He Chen).
-- WebGPU WGSL runtime: [`nedo-web-sim`](https://github.com/scottstts/NeDO-Web-Sim).
+- WebGPU implementation and Three.js integration: [NeDO Web Sim](https://github.com/scottstts/NeDO-Web-Sim) by [@scottstts](https://github.com/scottstts).
 - Code in this repository is licensed under Apache-2.0. Per [upstream guidance](https://github.com/zhojyu/nedo/issues/3), the bundled pretrained checkpoint (`public/nedo-cloth-f16.nedw`) is for non-commercial research use only.

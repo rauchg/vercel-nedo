@@ -9,11 +9,8 @@ export interface SewnGarmentMesh {
   readonly renderUvs: Float32Array;
   readonly renderToSim: Uint32Array;
   readonly pinnedVertices: Uint32Array;
-  readonly hangerBar: {
-    readonly left: [number, number, number];
-    readonly right: [number, number, number];
-    readonly centerTop: [number, number, number];
-  };
+  /** Wire centerline in garment-local coordinates, from left shoulder to right. */
+  readonly hangerBar: readonly [number, number, number][];
   readonly simVertexCount: number;
   readonly simTriangleCount: number;
 }
@@ -287,7 +284,9 @@ export function buildSewnGarmentMesh(options: {
       const cx = armMidX + dirX * t;
       const cy = armMidY + dirY * t - curveDroop;
 
-      const orientBlend = Math.min(1, t * 1.45);
+      // Ease out of the armhole so the first sleeve ring doesn't fold back
+      // across the torso or leave triangles thinner than the contact barrier.
+      const orientBlend = t * t * (3 - 2 * t);
       const nxAxis = perpX * orientBlend;
       const nyAxis = 1.0 * (1 - orientBlend) + perpY * orientBlend;
       const axisLen = Math.hypot(nxAxis, nyAxis);
@@ -509,9 +508,14 @@ export function buildSewnGarmentMesh(options: {
     pinnedSet.add(welded.renderToSim[torsoB[i][th]]);
   }
 
-  const leftShoulderId = torsoF[0][th];
-  const rightShoulderId = torsoF[tw][th];
-  const neckTopId = collarF[0][collarRows];
+  // Tuck the arms under the shoulder seams and follow the back neckline,
+  // rather than raising the whole hanger above the collar tips.
+  const underSeam = (i: number): [number, number, number] => {
+    const [x, y] = torsoCoords(i, th, true);
+    return [x * widthMeters, (y - 0.5) * heightMeters - 0.009, 0];
+  };
+  const backNeck = collarB[neckCols][collarRows];
+  const crownY = renderPositions[backNeck * 3 + 1] - cyW + 0.009;
 
   return {
     simPositions: welded.simPositions,
@@ -521,11 +525,7 @@ export function buildSewnGarmentMesh(options: {
     renderUvs,
     renderToSim: welded.renderToSim,
     pinnedVertices: new Uint32Array(pinnedSet),
-    hangerBar: {
-      left: [renderPositions[leftShoulderId * 3], renderPositions[leftShoulderId * 3 + 1], czW],
-      right: [renderPositions[rightShoulderId * 3], renderPositions[rightShoulderId * 3 + 1], czW],
-      centerTop: [cxW, renderPositions[neckTopId * 3 + 1] + 0.036, czW],
-    },
+    hangerBar: [underSeam(0), underSeam(neckL), [0, crownY, 0], underSeam(neckR), underSeam(tw)],
     simVertexCount: welded.simVertexCount,
     simTriangleCount: welded.simTriangles.length / 3,
   };
