@@ -30,7 +30,7 @@ function hash2(x: number, y: number): number {
 /**
  * Builds and caches a tiny repeating fabric swatch (64-112 px).
  * Normal and roughness maps stay as repeating GPU textures (< 50 KB each) instead of
- * allocating 12 full 2048x1024 RGBA8 maps (~128 MiB VRAM saved, critical for iOS Safari).
+ * allocating 12 full 2048x1024 RGBA8 maps (~128 MiB VRAM saved).
  */
 function getFabricSwatch(kind: SwatchKind, normalStrength: number): FabricSwatch {
   const key = `${kind}:${normalStrength.toFixed(2)}`;
@@ -233,16 +233,16 @@ function drawVercelTriangle(
 
 /**
  * Generates PBR textile maps per garment:
- * - Albedo atlas: 2048x1024 on desktop, 1024x512 on mobile (4x lower mobile VRAM)
+ * - Albedo atlas: 2048x1024 on desktop, 1024x512 in compact windows, 768x384 on mobile
  * - Normal & roughness maps: shared repeating 64-112 px swatches (~99% lower VRAM)
  */
 export function createGarmentTextures(
   product: StoreProduct,
-  compactMobile = false,
-  iosLite = false,
+  compactViewport = false,
+  mobile = false,
 ): GarmentTextureSet {
-  const texW = iosLite ? 768 : compactMobile ? 1024 : 2048;
-  const texH = iosLite ? 384 : compactMobile ? 512 : 1024;
+  const texW = mobile ? 768 : compactViewport ? 1024 : 2048;
+  const texH = texW / 2;
   const scale = texW / LOGICAL_W;
 
   const albedoCanvas = document.createElement('canvas');
@@ -569,7 +569,7 @@ export function createGarmentTextures(
 
   const map = new THREE.CanvasTexture(albedoCanvas);
   map.colorSpace = THREE.SRGBColorSpace;
-  map.anisotropy = iosLite ? 1 : 4;
+  map.anisotropy = mobile ? 1 : 4;
   map.needsUpdate = true;
 
   return {

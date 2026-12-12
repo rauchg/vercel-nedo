@@ -20,22 +20,6 @@ const POOL_SCALE = '65536.0';
 const INV_POOL_SCALE = '(1.0 / 65536.0)';
 const NORM_SCALE = '1.0e8';
 
-export function isIosDevice(): boolean {
-  if (typeof navigator === 'undefined') return false;
-  const ua = navigator.userAgent;
-  return (
-    /iPhone|iPad|iPod/i.test(ua) ||
-    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
-  );
-}
-
-export function isAppleWebKit(): boolean {
-  if (typeof navigator === 'undefined') return false;
-  if (isIosDevice()) return true;
-  const ua = navigator.userAgent;
-  return /AppleWebKit/i.test(ua) && !/Chrome|Chromium|Edg|OPR|Firefox/i.test(ua);
-}
-
 function patchClothWgslForWebKit(code: string): string {
   let out = code;
 
@@ -175,7 +159,7 @@ interface WebGpuShaderDevice {
 const patchedDevices = new WeakSet<object>();
 
 export function installSafariWebGpuPatch(device: unknown): void {
-  if (!isAppleWebKit() || !device || typeof device !== 'object') return;
+  if (!device || typeof device !== 'object') return;
   if (patchedDevices.has(device)) return;
   patchedDevices.add(device);
 

@@ -20,7 +20,8 @@ import { STORE_PRODUCTS, type StoreProduct } from './products';
 import { buildSewnGarmentMesh, type SewnGarmentMesh } from './garmentBuilder';
 import { createGarmentTextures } from './textileTextures';
 import { createDarkStudioEnvironment } from './studioEnvironment';
-import { installSafariWebGpuPatch, isAppleWebKit, isIosDevice } from './safariWebGpuPatch';
+import { getDeviceProfile } from './deviceProfile';
+import { installSafariWebGpuPatch } from './safariWebGpuPatch';
 
 interface GarmentInstance {
   readonly product: StoreProduct;
@@ -175,8 +176,8 @@ export class VercelClothStoreEngine {
   private needsRender = true;
   private shadowDirty = true;
   private wasSimulating = false;
-  private isWebKitRuntime = false;
-  private isIosRuntime = false;
+  private reducedWorkload = false;
+  private maxTextureDimension2D = 4096;
   private isDisposed = false;
   private eventsBound = false;
   private openingTimer: number | null = null;
@@ -209,21 +210,19 @@ export class VercelClothStoreEngine {
     }
 
     this.updateCameraMetrics();
-    const isWebKit = isAppleWebKit();
-    const isIos = isIosDevice();
-    this.isWebKitRuntime = isWebKit;
-    this.isIosRuntime = isIos;
-    const isCompactViewport = this.layoutCols <= 2 || isIos;
+    const { mobile, webKit, reduced } = getDeviceProfile(navigator);
+    this.reducedWorkload = reduced;
+    const isCompactViewport = this.layoutCols <= 2;
 
     const renderer = new WebGPURenderer({
       canvas: this.canvas,
-      antialias: !isIos,
+      antialias: !mobile,
       alpha: false,
       powerPreference: 'high-performance',
-      ...(isWebKit ? { outputBufferType: THREE.UnsignedByteType } : {}),
+      // NeDO's reduction shader needs 256 lanes even on compatibility adapters.
+      requiredLimits: { maxComputeWorkgroupSizeX: 256, maxComputeInvocationsPerWorkgroup: 256 },
+      ...(reduced ? { outputBufferType: THREE.UnsignedByteType } : {}),
     });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isWebKit ? 1.5 : 2));
-    renderer.setSize(this.docWidth, this.docHeight, false);
     renderer.setClearColor(0x000000, 1);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.06;
@@ -257,13 +256,15 @@ export class VercelClothStoreEngine {
       );
       return;
     }
-    installSafariWebGpuPatch(gpuDevice);
+    this.maxTextureDimension2D = gpuDevice.limits.maxTextureDimension2D;
+    this.resizeDrawingBuffer(renderer);
+    if (webKit) installSafariWebGpuPatch(gpuDevice);
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x000000);
 
-    // Dark-room fashion studio strip-softbox IBL reflections (skip internal rgba16float PMREM cubemap on iOS)
-    if (!isIos) {
+    // Avoid the half-float reflection cubemap on mobile.
+    if (!mobile) {
       this.envMap = createDarkStudioEnvironment();
       this.scene.environment = this.envMap;
       this.scene.environmentIntensity = 0.72;
@@ -276,7 +277,7 @@ export class VercelClothStoreEngine {
       40,
     );
     // Create lights BEFORE syncing camera so initial shadows aim at the grid center
-    this.setupLighting(isCompactViewport, isWebKit, isIos);
+    this.setupLighting(isCompactViewport || reduced ? 1024 : 2048, mobile);
     this.syncCameraToDocument();
 
     const weightsBuffer = await weightsPromise;
@@ -288,11 +289,10 @@ export class VercelClothStoreEngine {
       precision: 'auto',
       weights: weightsBuffer,
       gravity: [0, EARTH_GRAVITY_Y, 0],
-      // Desktop Chrome: 4 substeps @ 1/240s; Safari/iOS WebKit: lighter 2 substeps @ 1/180s
-      fixedDt: isWebKit ? 1 / 180 : 1 / 240,
-      maxSubsteps: isWebKit ? 2 : 4,
+      fixedDt: reduced ? 1 / 180 : 1 / 240,
+      maxSubsteps: reduced ? 2 : 4,
       overloadPolicy: 'drop',
-      solverIterations: isWebKit ? 4 : 5,
+      solverIterations: reduced ? 4 : 5,
       initialization: 'adaptive',
       contact: {
         dat: true,
@@ -347,10 +347,10 @@ export class VercelClothStoreEngine {
         heightMeters: heightM,
         center: [stage.centerX, stage.centerY, 0],
         label: product.name,
-        compact: isIos,
+        compact: mobile,
       });
 
-      const textures = createGarmentTextures(product, isCompactViewport, isIos);
+      const textures = createGarmentTextures(product, isCompactViewport, mobile);
       return {
         product,
         index,
@@ -393,9 +393,9 @@ export class VercelClothStoreEngine {
         sewn.renderUvs,
       );
 
-      // Skip extra MeshPhysicalMaterial clearcoat shader variant on iOS to speed up initial shader compilation
+      // Skip the extra clearcoat shader variant on mobile.
       const material =
-        !isIos && product.visual.clearcoat && product.visual.clearcoat > 0
+        !mobile && product.visual.clearcoat && product.visual.clearcoat > 0
           ? new THREE.MeshPhysicalMaterial({
               map: textures.map,
               normalMap: textures.normalMap,
@@ -496,7 +496,7 @@ export class VercelClothStoreEngine {
     }
 
     renderer.render(this.scene, this.camera);
-    this.syncGroup.stepAndSync(isIos ? 1 : 2);
+    this.syncGroup.stepAndSync(mobile ? 1 : 2);
     this.keyLight.shadow.needsUpdate = true;
     renderer.render(this.scene, this.camera);
     this.callbacks.onReady?.();
@@ -619,18 +619,13 @@ export class VercelClothStoreEngine {
     this.needsRender = true;
   }
 
-  private setupLighting(
-    isCompactViewport: boolean,
-    isWebKit: boolean,
-    isIos: boolean,
-  ): void {
-    const hemi = new THREE.HemisphereLight(0xdbe4f0, 0x040406, isIos ? 0.56 : 0.28);
+  private setupLighting(shadowSize: number, mobile: boolean): void {
+    const hemi = new THREE.HemisphereLight(0xdbe4f0, 0x040406, mobile ? 0.56 : 0.28);
     this.scene.add(hemi);
 
     // Sculptural top-left key light with high-res rotated PCF soft shadows
-    this.keyLight = new THREE.DirectionalLight(0xffffff, isIos ? 2.45 : 2.25);
+    this.keyLight = new THREE.DirectionalLight(0xffffff, mobile ? 2.45 : 2.25);
     this.keyLight.castShadow = true;
-    const shadowSize = isCompactViewport || isWebKit ? 1024 : 2048;
     this.keyLight.shadow.mapSize.set(shadowSize, shadowSize);
     this.keyLight.shadow.radius = 3.2;
     this.keyLight.shadow.bias = -0.00025;
@@ -643,12 +638,12 @@ export class VercelClothStoreEngine {
     this.scene.add(this.keyLight.target);
 
     // Rear-right rim light carves luminous edges & moving folds out of #000000
-    this.rimLight = new THREE.DirectionalLight(0xe4eeff, isIos ? 2.1 : 1.85);
+    this.rimLight = new THREE.DirectionalLight(0xe4eeff, mobile ? 2.1 : 1.85);
     this.scene.add(this.rimLight);
     this.scene.add(this.rimLight.target);
 
     // Restrained front-right fill
-    this.fillLight = new THREE.DirectionalLight(0xc7d2e0, isIos ? 0.65 : 0.42);
+    this.fillLight = new THREE.DirectionalLight(0xc7d2e0, mobile ? 0.65 : 0.42);
     this.scene.add(this.fillLight);
     this.scene.add(this.fillLight.target);
 
@@ -689,6 +684,16 @@ export class VercelClothStoreEngine {
     const centerX = (rect.left + rect.width * 0.5 - docCenterX) * this.worldPerPx;
     const centerY = -(rect.top + scrollY + stageCenterOffsetY) * this.worldPerPx;
     return { centerX, centerY };
+  }
+
+  private resizeDrawingBuffer(renderer: WebGPURenderer): void {
+    // The canvas spans the entire feed. Limit the backing texture, not the CSS layout.
+    const ratio = Math.min(
+      window.devicePixelRatio || 1,
+      this.reducedWorkload ? 1.5 : 2,
+      this.maxTextureDimension2D / Math.max(this.docWidth, this.docHeight),
+    );
+    renderer.setDrawingBufferSize(this.docWidth, this.docHeight, ratio);
   }
 
   private updateCameraMetrics(): void {
@@ -1045,7 +1050,7 @@ export class VercelClothStoreEngine {
   private readonly onResize = (): void => {
     if (!this.renderer) return;
     this.updateCameraMetrics();
-    this.renderer.setSize(this.docWidth, this.docHeight, false);
+    this.resizeDrawingBuffer(this.renderer);
     this.camera.aspect = this.docWidth / Math.max(1, this.docHeight);
     this.camera.updateProjectionMatrix();
     this.syncCameraToDocument();
@@ -1066,7 +1071,7 @@ export class VercelClothStoreEngine {
     this.releaseActiveGrab();
     this.updateCameraMetrics();
     if (this.renderer) {
-      this.renderer.setSize(this.docWidth, this.docHeight, false);
+      this.resizeDrawingBuffer(this.renderer);
       this.camera.aspect = this.docWidth / Math.max(1, this.docHeight);
       this.camera.updateProjectionMatrix();
     }
@@ -1552,7 +1557,7 @@ export class VercelClothStoreEngine {
     if (enabledCount > 0) {
       const substeps = this.syncGroup.advanceAndSync(dt);
       if (substeps > 0) {
-        if (!this.isWebKitRuntime || (this.frameCounter & 1) === 0) {
+        if (!this.reducedWorkload || (this.frameCounter & 1) === 0) {
           this.shadowDirty = true;
         }
         this.needsRender = true;
