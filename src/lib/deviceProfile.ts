@@ -9,6 +9,6 @@ export function getDeviceProfile(client: Client) {
   // Android browsers can advertise AppleWebKit, but don't use Apple's Metal compiler.
   const safari = /AppleWebKit/i.test(userAgent) && !/Chrome|Chromium|Edg|OPR|Firefox/i.test(userAgent);
   const webKit = !android && (ios || safari);
-  const mobile = android || ios;
-  return { mobile, webKit, reduced: mobile || webKit };
+  // Use the lightweight profile across all browsers for faster load and higher FPS.
+  return { mobile: true, webKit, reduced: true };
 }
