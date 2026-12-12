@@ -37,6 +37,7 @@ async function copyStaticAssets() {
       path.join(__dirname, 'public/nedo-cloth-f16.nedw'),
       path.join(distDir, 'nedo-cloth-f16.nedw'),
     ),
+    copyFile(path.join(__dirname, 'public/og.png'), path.join(distDir, 'og.png')),
   ]);
 }
 
