@@ -216,7 +216,7 @@ export class VercelClothStoreEngine {
 
     const renderer = new WebGPURenderer({
       canvas: this.canvas,
-      antialias: !mobile,
+      antialias: true,
       alpha: false,
       powerPreference: 'high-performance',
       // NeDO's reduction shader needs 256 lanes even on compatibility adapters.
@@ -647,9 +647,9 @@ export class VercelClothStoreEngine {
     this.scene.add(this.fillLight);
     this.scene.add(this.fillLight.target);
 
-    // Subtle cursor-following grazing light
-    this.cursorLight = new THREE.PointLight(0xf8fafc, 0.0, 1.45, 1.9);
-    this.cursorLight.position.set(0, 0, 0.42);
+    // Use a soft range cutoff without inverse-distance spikes as folds approach the light.
+    this.cursorLight = new THREE.PointLight(0xf8fafc, 0, 0.9, 0);
+    this.cursorLight.position.z = 0.42;
     this.scene.add(this.cursorLight);
   }
 
@@ -1328,21 +1328,6 @@ export class VercelClothStoreEngine {
       }
     }
 
-    // Track cursor light transitions and flag render only while light is actually changing
-    const targetLightIntensity = this.pointerInside ? (this.activeGrab ? 1.45 : 0.95) : 0.0;
-    const dInt = targetLightIntensity - this.cursorLight.intensity;
-    const dLx = this.pointerWorldX - this.cursorLight.position.x;
-    const dLy = this.pointerWorldY - this.cursorLight.position.y;
-    if (Math.abs(dInt) > 0.005 || Math.abs(dLx) > 0.002 || Math.abs(dLy) > 0.002) {
-      this.cursorLight.intensity += dInt * 0.15;
-      this.cursorLight.position.x += dLx * 0.35;
-      this.cursorLight.position.y += dLy * 0.35;
-      this.needsRender = true;
-    } else if (targetLightIntensity === 0 && this.cursorLight.intensity !== 0) {
-      this.cursorLight.intensity = 0;
-      this.needsRender = true;
-    }
-
     const sigma = 0.095;
     const invTwoSigmaSq = 1 / (2 * sigma * sigma);
     const outerRadiusSq = (sigma * 3.0) ** 2;
@@ -1497,6 +1482,24 @@ export class VercelClothStoreEngine {
     }
   }
 
+  private updateCursorLight(dt: number): void {
+    const light = this.cursorLight;
+    // Match the previous hover brightness at the resting cloth plane, even during a grab.
+    const intensity = this.pointerInside ? 5 : 0;
+    if (!light.intensity && !intensity) return;
+    if (!light.intensity) light.position.set(this.pointerWorldX, this.pointerWorldY, light.position.z);
+
+    const dx = this.pointerWorldX - light.position.x;
+    const dy = this.pointerWorldY - light.position.y;
+    const settled = Math.abs(intensity - light.intensity) < 0.005 && Math.hypot(dx, dy) < 0.002;
+    if (settled && light.intensity === intensity) return;
+    const follow = 1 - Math.exp(-26 * dt);
+    light.position.x += dx * follow;
+    light.position.y += dy * follow;
+    light.intensity = settled ? intensity : THREE.MathUtils.damp(light.intensity, intensity, 10, dt);
+    this.needsRender = true;
+  }
+
   private tick(now: number): void {
     if (this.isDisposed || !this.renderer || !this.syncGroup) return;
 
@@ -1530,6 +1533,7 @@ export class VercelClothStoreEngine {
       }
     }
 
+    this.updateCursorLight(dt);
     this.applyPerturbationForces(now);
 
     // A slow device can still be mid-swing after several wall-clock seconds.
@@ -1557,9 +1561,8 @@ export class VercelClothStoreEngine {
     if (enabledCount > 0) {
       const substeps = this.syncGroup.advanceAndSync(dt);
       if (substeps > 0) {
-        if (!this.reducedWorkload || (this.frameCounter & 1) === 0) {
-          this.shadowDirty = true;
-        }
+        // Keep self-shadows aligned with the folds even after the pointer releases.
+        this.shadowDirty = true;
         this.needsRender = true;
         this.wasSimulating = true;
 
